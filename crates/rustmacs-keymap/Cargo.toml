@@ -1,0 +1,13 @@
+[package]
+name = "rustmacs-keymap"
+description = "Emacs-style key notation, keymaps and prefix-key resolution for rustmacs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

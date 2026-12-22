@@ -1,0 +1,17 @@
+# Build output (also holds criterion benchmark reports)
+/target
+**/*.rs.bk
+
+# Temporary files left by an interrupted rustmacs save
+.*.rustmacs-*.tmp
+
+# Editor backup and lock files
+*~
+\#*#
+.#*
+*.swp
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store

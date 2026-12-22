@@ -1,0 +1,24 @@
+[package]
+name = "rustmacs"
+description = "A lightweight terminal text editor with Emacs keybindings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rustmacs"
+path = "src/main.rs"
+
+[features]
+default = ["macros"]
+# Will enable the optional `rustmacs-script` dependency in Phase 4.
+macros = []
+
+[dependencies]
+rustmacs-editor.workspace = true
+rustmacs-tui.workspace = true
+
+[lints]
+workspace = true
