@@ -3,6 +3,7 @@
 //! See `docs/architecture.md` section 4.9.
 
 mod animation;
+mod clipboard;
 mod draw;
 mod input;
 mod screen;
@@ -65,6 +66,9 @@ pub fn run(editor: &mut Editor) -> io::Result<()> {
             cursor::Show,
             EndSynchronizedUpdate
         )?;
+        if let Some(text) = editor.take_clipboard() {
+            clipboard::write_osc52(&mut out, &text)?;
+        }
         out.flush()?;
         prev = next;
 
@@ -102,6 +106,7 @@ fn handle_event(
             }
         }
         Event::Paste(text) => editor.paste(&text),
+        Event::FocusGained => editor.focus_gained(),
         Event::Resize(w, h) => {
             editor.resize(w, h);
             *prev = Screen::invalid(w.into(), h.into());

@@ -1,8 +1,8 @@
 //! Draws the editor state onto a `Screen`.
 
-use rustmacs_editor::core::search::find_all;
+use rustmacs_editor::modes::{Highlighter, SyntaxKind};
 use rustmacs_editor::view::{caret_char, grapheme_width, wrap_line};
-use rustmacs_editor::{Editor, Face, Highlights, Theme};
+use rustmacs_editor::{Editor, Face, Highlights, Rect, Theme, WindowView};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::screen::Screen;
@@ -28,32 +28,56 @@ const SPLASH: &[&str] = &[
 ];
 
 /// Draws everything and returns the cursor position. `art` is the current
-/// frame of the mode-line animation.
+/// frame of the mode-line animation (shown in the selected window).
 pub fn draw(editor: &Editor, screen: &mut Screen, art: &str) -> (u16, u16) {
     let (w, h) = (screen.width(), screen.height());
     if w == 0 || h == 0 {
         return (0, 0);
     }
-    let text_rows = editor.text_height().min(h.saturating_sub(2));
-    let text_cursor = if editor.show_splash() {
-        draw_splash(editor, screen, text_rows);
-        Some((0, 0))
-    } else {
-        draw_text(editor, screen, text_rows)
-    };
-    if h >= 2 {
-        let theme = &editor.config().theme;
-        let end = draw_str(screen, 0, h - 2, &editor.mode_line(), theme.mode_line, 0);
-        screen.fill(end, h - 2, theme.mode_line);
-        draw_art(screen, end, h - 2, art, theme.mode_line);
+    let theme = &editor.config().theme;
+    let mut text_cursor = None;
+    for view in editor.window_views() {
+        let rect = view.rect;
+        if rect.height == 0 || rect.width == 0 {
+            continue;
+        }
+        let text_rows = rect.height - 1;
+        if view.selected && editor.show_splash() {
+            draw_splash(editor, screen, rect, text_rows);
+            text_cursor = Some((rect.x, rect.y));
+        } else {
+            let cursor = draw_text(editor, screen, &view, text_rows);
+            if view.selected {
+                text_cursor = cursor;
+            }
+        }
+        let y = rect.y + text_rows;
+        let face = if view.selected {
+            theme.mode_line
+        } else {
+            theme.mode_line_inactive
+        };
+        let right = rect.x + rect.width;
+        let end = draw_str_in(screen, rect.x, y, &view.mode_line, face, 0, right);
+        for x in end..right {
+            screen.put(x, y, " ", 1, face);
+        }
+        if view.selected {
+            draw_art(screen, end, right, y, art, face);
+        }
+    }
+    for d in editor.dividers() {
+        for y in d.y..d.y + d.height {
+            screen.put(d.x, y, "|", 1, theme.fringe);
+        }
     }
     let echo_cursor = draw_echo(editor, screen, h - 1);
     let (x, y) = echo_cursor.or(text_cursor).unwrap_or((0, 0));
     (x as u16, y as u16)
 }
 
-/// Draws the start-up screen centered in the text area.
-fn draw_splash(editor: &Editor, screen: &mut Screen, rows: usize) {
+/// Draws the start-up screen centered in the text area of `rect`.
+fn draw_splash(editor: &Editor, screen: &mut Screen, rect: Rect, rows: usize) {
     let theme = &editor.config().theme;
     let accent = Face {
         bold: true,
@@ -65,21 +89,29 @@ fn draw_splash(editor: &Editor, screen: &mut Screen, rows: usize) {
     let top = rows.saturating_sub(SPLASH.len()) / 2;
     for (i, line) in SPLASH.iter().enumerate().take(rows) {
         let width = rustmacs_editor::view::str_width(line, 8);
-        let x = screen.width().saturating_sub(width) / 2;
+        let x = rect.x + rect.width.saturating_sub(width) / 2;
         let face = if i < 4 { accent } else { Face::default() };
-        draw_str(screen, x, top + i, line, face, 0);
+        draw_str_in(
+            screen,
+            x,
+            rect.y + top + i,
+            line,
+            face,
+            0,
+            rect.x + rect.width,
+        );
     }
 }
 
-/// Draws `art` at a fixed position at the right end of the mode line, if it
-/// fits after the mode-line text (which ends at `from`).
-fn draw_art(screen: &mut Screen, from: usize, y: usize, art: &str, face: Face) {
+/// Draws `art` at a fixed position at the right end of the mode line (which
+/// ends before column `right`), if it fits after the text ending at `from`.
+fn draw_art(screen: &mut Screen, from: usize, right: usize, y: usize, art: &str, face: Face) {
     // One column of margin before the right edge, two after the text.
-    let Some(x) = screen.width().checked_sub(art.chars().count() + 1) else {
+    let Some(x) = right.checked_sub(art.chars().count() + 1) else {
         return;
     };
     if x >= from + 2 {
-        draw_str(screen, x, y, art, face, 0);
+        draw_str_in(screen, x, y, art, face, 0, right);
     }
 }
 
@@ -88,6 +120,7 @@ fn face_at(
     hl: &Highlights,
     theme: &Theme,
     lazy: &[(usize, usize)],
+    syntax: Option<SyntaxKind>,
     pos: usize,
     off: usize,
 ) -> Face {
@@ -98,6 +131,8 @@ fn face_at(
         theme.lazy_highlight
     } else if hl.region.is_some_and(|r| within(&r, pos)) {
         theme.region
+    } else if let Some(kind) = syntax {
+        theme.syntax(kind)
     } else {
         Face::default()
     }
@@ -132,17 +167,28 @@ fn draw_grapheme(
     }
 }
 
-fn draw_text(editor: &Editor, screen: &mut Screen, rows: usize) -> Option<(usize, usize)> {
-    let b = editor.buffer();
-    let window = editor.window();
+fn draw_text(
+    editor: &Editor,
+    screen: &mut Screen,
+    view: &WindowView<'_>,
+    rows: usize,
+) -> Option<(usize, usize)> {
+    let b = view.buffer;
+    let window = view.window;
     let config = editor.config();
     let theme = &config.theme;
     let tab = config.tab_width;
-    let hl = editor.highlights();
-    let point = b.point();
-    let width = screen.width();
-    let wrap = editor.wrap_width();
-    let show_cursor = editor.echo_line().cursor.is_none();
+    // Region and search matches are shown in the selected window only.
+    let hl = if view.selected {
+        editor.highlights()
+    } else {
+        Highlights::default()
+    };
+    let point = view.point;
+    let (left, top, width) = (view.rect.x, view.rect.y, view.rect.width);
+    let wrap = view.wrap;
+    let show_cursor = view.selected && editor.echo_line().cursor.is_none();
+    let mut syntax = Highlighter::new(b, window.top_line);
     let mut cursor = None;
 
     let mut y = 0;
@@ -154,8 +200,10 @@ fn draw_text(editor: &Editor, screen: &mut Screen, rows: usize) -> Option<(usize
         let lazy = hl
             .lazy
             .as_ref()
-            .map(|(needle, fold)| find_all(&text, needle, *fold))
+            .map(|s| s.find_all(&text))
             .unwrap_or_default();
+        let spans = syntax.as_mut().map(|h| h.line(&text)).unwrap_or_default();
+        let mut si = 0;
         let mut graphemes = Vec::new();
         let mut off = 0;
         for g in text.graphemes(true) {
@@ -177,6 +225,7 @@ fn draw_text(editor: &Editor, screen: &mut Screen, rows: usize) -> Option<(usize
             if y >= rows {
                 break;
             }
+            let sy = top + y;
             let hscroll = if wrap.is_some() { 0 } else { window.hscroll };
             let avail = if wrap.is_some() {
                 width
@@ -194,17 +243,21 @@ fn draw_text(editor: &Editor, screen: &mut Screen, rows: usize) -> Option<(usize
                 if visible {
                     x = col - hscroll;
                     if pos == point {
-                        cursor = Some((x, y));
+                        cursor = Some((left + x, sy));
                     }
-                    let face = face_at(&hl, theme, &lazy, pos, goff);
-                    x = draw_grapheme(screen, x, y, g, gw, face);
+                    while si < spans.len() && spans[si].end <= goff {
+                        si += 1;
+                    }
+                    let kind = spans.get(si).filter(|s| s.start <= goff).map(|s| s.kind);
+                    let face = face_at(&hl, theme, &lazy, kind, pos, goff);
+                    x = draw_grapheme(screen, left + x, sy, g, gw, face) - left;
                 } else if pos == point {
-                    cursor = Some((col.saturating_sub(hscroll).min(avail), y));
+                    cursor = Some((left + col.saturating_sub(hscroll).min(avail), sy));
                 }
                 col += gw;
             }
             if last_row && point == line_start + line_len {
-                cursor = Some((col.saturating_sub(hscroll).min(width - 1), y));
+                cursor = Some((left + col.saturating_sub(hscroll).min(width - 1), sy));
             }
             // The region extends over the newline.
             if hl
@@ -214,19 +267,19 @@ fn draw_text(editor: &Editor, screen: &mut Screen, rows: usize) -> Option<(usize
             {
                 let rx = col.saturating_sub(hscroll);
                 if rx < avail && rx >= x {
-                    screen.put(rx, y, " ", 1, theme.region);
+                    screen.put(left + rx, sy, " ", 1, theme.region);
                 }
             }
             match wrap {
                 Some(_) if !last_row => {
-                    screen.put(width - 1, y, "\\", 1, theme.fringe);
+                    screen.put(left + width - 1, sy, "\\", 1, theme.fringe);
                 }
                 None => {
                     if hscroll > 0 {
-                        screen.put(0, y, "$", 1, theme.fringe);
+                        screen.put(left, sy, "$", 1, theme.fringe);
                     }
                     if col > hscroll + avail {
-                        screen.put(width - 1, y, "$", 1, theme.fringe);
+                        screen.put(left + width - 1, sy, "$", 1, theme.fringe);
                     }
                 }
                 _ => {}
@@ -241,11 +294,27 @@ fn draw_text(editor: &Editor, screen: &mut Screen, rows: usize) -> Option<(usize
 
 /// Draws `s` at (x, y), skipping the first `skip` columns. Returns the next column.
 fn draw_str(screen: &mut Screen, x: usize, y: usize, s: &str, face: Face, skip: usize) -> usize {
+    draw_str_in(screen, x, y, s, face, skip, screen.width())
+}
+
+/// Like [`draw_str`], but stops before column `right`.
+fn draw_str_in(
+    screen: &mut Screen,
+    x: usize,
+    y: usize,
+    s: &str,
+    face: Face,
+    skip: usize,
+    right: usize,
+) -> usize {
     let mut col = 0;
     let mut x = x;
     for g in s.graphemes(true) {
         let gw = grapheme_width(g, col, 8);
         if col >= skip {
+            if x + gw > right {
+                break;
+            }
             x = draw_grapheme(screen, x, y, g, gw, face);
         }
         col += gw;
@@ -392,6 +461,41 @@ mod tests {
         let (s, cursor) = render(&ed);
         assert!(s.row_text(3).starts_with("M-x a"));
         assert_eq!(cursor, (5, 3));
+    }
+
+    #[test]
+    fn split_windows_have_own_mode_lines_and_divider() {
+        let mut ed = editor(40, 12, "hello");
+        for k in parse_keys("C-x 2 C-x o C-x 3").unwrap() {
+            ed.handle_key(k);
+        }
+        let (s, cursor) = render(&ed);
+        let theme = ed.config().theme.clone();
+        // Top window: rows 0..5, mode line on row 5 (inactive).
+        assert!(s.row_text(0).starts_with("hello"));
+        assert!(s.row_text(5).starts_with(" rustmacs"));
+        assert_eq!(s.cell(0, 5).face, theme.mode_line_inactive);
+        // Bottom left (selected) and bottom right, with a divider at column 20.
+        assert!(s.row_text(6).starts_with("hello"));
+        assert_eq!(s.cell(20, 6).symbol, "|");
+        assert_eq!(&s.row_text(6)[21..26], "hello");
+        assert_eq!(s.cell(0, 10).face, theme.mode_line);
+        assert_eq!(s.cell(21, 10).face, theme.mode_line_inactive);
+        // Mode lines stop at the window edge.
+        assert_eq!(s.cell(20, 10).symbol, "|");
+        assert_eq!(cursor, (5, 6));
+    }
+
+    #[test]
+    fn syntax_highlighting_by_mode() {
+        let mut ed = editor(80, 4, "fn main() // hi");
+        ed.run_command("rust-mode", None);
+        let (s, _) = render(&ed);
+        let theme = ed.config().theme.clone();
+        assert_eq!(s.cell(0, 0).face, theme.keyword);
+        assert_eq!(s.cell(3, 0).face, Face::default());
+        assert_eq!(s.cell(10, 0).face, theme.comment);
+        assert!(s.row_text(2).contains("(Rust)"));
     }
 
     #[test]

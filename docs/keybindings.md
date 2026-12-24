@@ -72,7 +72,7 @@ Inside query-replace: `y` / `SPC` replace, `n` / `DEL` skip, `!` replace all rem
 | Key | Command |
 |---|---|
 | `RET`, `C-j` | `exit-minibuffer` |
-| `TAB` | `minibuffer-complete` (command names, file names) |
+| `TAB` | `minibuffer-complete` (command names, file names, buffer names) |
 | `M-p`, `<up>` / `M-n`, `<down>` | `previous-history-element` / `next-history-element` |
 | `C-g` | cancel |
 
@@ -80,18 +80,45 @@ All editing keys (`C-a`, `C-k`, `C-y`, `M-DEL`, ...) work in the minibuffer as w
 
 ## Phase 2 (buffers and windows)
 
+### Buffers
+
 | Key | Command |
 |---|---|
-| `C-x b` | `switch-to-buffer` |
+| `C-x b` | `switch-to-buffer` (`RET` alone: the most recent other buffer; a new name creates a buffer; `TAB` completes) |
+| `C-x k` | `kill-buffer` (asks before killing a modified file) |
 | `C-x C-b` | `list-buffers` |
-| `C-x k` | `kill-buffer` |
-| `C-x 2` / `C-x 3` | `split-window-below` / `split-window-right` |
-| `C-x o` | `other-window` |
-| `C-x 0` / `C-x 1` | `delete-window` / `delete-other-windows` |
+| `C-x <left>` / `C-x <right>` | `previous-buffer` / `next-buffer` |
+| `C-x s` | `save-some-buffers` |
 | `C-x h` | `mark-whole-buffer` |
-| `C-x C-s` with multiple buffers, `C-x s` | `save-some-buffers` |
+| `M-x revert-buffer` | reload the file from disk |
+| `M-x rust-mode`, `M-x text-mode`, ... | change the major mode |
+
+`*scratch*` is the start-up buffer; `*Messages*` keeps the last 1000 echo-area messages.
+
+Inside `*Buffer List*`: `RET` / `f` show the buffer on the line, `o` show it in another window, `d` / `k` mark it for killing, `u` unmark, `x` kill the marked buffers, `g` refresh, `n` / `p` / `SPC` move, `q` quit (deletes the window opened for the list). Columns: `C` `.` = the buffer that was current, `D` = marked; `R` `%` = read-only; `M` `*` = modified.
+
+### Windows
+
+| Key | Command |
+|---|---|
+| `C-x 2` / `C-x 3` | `split-window-below` / `split-window-right` |
+| `C-x o` | `other-window` (with a prefix argument, that many windows; negative goes back) |
+| `C-x 0` / `C-x 1` | `delete-window` / `delete-other-windows` |
+| `C-M-v` | `scroll-other-window` (`M-x scroll-other-window-down` scrolls back) |
+
+### Regexp search and replace
+
+| Key | Command |
+|---|---|
 | `C-M-s` / `C-M-r` | `isearch-forward-regexp` / `isearch-backward-regexp` |
 | `C-M-%` | `query-replace-regexp` |
+| `M-x replace-string` / `M-x replace-regexp` | replace every match from point to the end, without asking |
+
+Inside incremental search, `M-r` switches between literal and regexp search. While a regexp is incomplete (e.g. `(foo`), the prompt says why in brackets.
+
+Regexps use Rust [`regex` syntax](https://docs.rs/regex/latest/regex/#syntax): `(…)` groups, `\d`, `\w`, `\s`, `\b`, `[…]`, `|`, `*?`. `^` and `$` match at line boundaries. Case is ignored unless the regexp contains an upper-case letter (outside escapes such as `\S`). In the replacement, `\&` is the whole match, `\1` … `\9` are groups and `\\` is a backslash.
+
+Many terminals cannot send `C-M-%`; use `M-x query-replace-regexp`.
 
 ## Phase 3 (keyboard macros and rectangles)
 

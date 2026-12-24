@@ -75,7 +75,7 @@ rustmacs (bin)
 
 - Global kill ring (default 60 entries). Consecutive kills append to the same entry.
 - `C-y` yanks, `M-y` rotates.
-- Optional system clipboard sync (via OSC 52 escape sequence, so it works over SSH without extra dependencies).
+- System clipboard sync (via OSC 52 escape sequence, so it works over SSH without extra dependencies): every kill sets `Editor::take_clipboard`, and the front-end writes the sequence after drawing. Write-only and on by default (`clipboard` in `config.toml`); pasting from the system clipboard goes through the terminal's bracketed paste.
 
 ### 4.5 Keymap and input (`rustmacs-keymap`)
 
@@ -107,15 +107,18 @@ pub enum Command {
 
 ### 4.7 Windows, frames and minibuffer
 
-- One terminal = one frame. A frame contains a tree of windows (horizontal / vertical splits: `C-x 2`, `C-x 3`, `C-x 1`, `C-x 0`, `C-x o`).
-- Each window shows a buffer and has its own scroll position and a **mode line**.
+- One terminal = one frame. A frame contains a binary tree of windows (horizontal / vertical splits: `C-x 2`, `C-x 3`, `C-x 1`, `C-x 0`, `C-x o`); each split divides its area in half, and side-by-side windows are separated by a one-column `|` divider. Layout is recomputed from the tree and the terminal size whenever it is needed, so resizing needs no bookkeeping.
+- Each window shows a buffer and has its own scroll position and a **mode line**. The selected window's point is the buffer's point; other windows store their own point and hand it to the buffer when selected (like Emacs's `window-point`).
+- Scroll geometry (`view::Geom`) works on any window, so every window — not only the selected one — is kept scrolled to its point after each command.
+- Buffers are remembered in most-recently-shown order for `C-x b`'s default. `*Messages*` logs the echo area (undo disabled, last 1000 lines); `*Buffer List*` uses `buffer-menu-mode`, the first major mode with its own keymap.
 - The **minibuffer** is a special one-line buffer at the bottom used for `M-x`, `C-x C-f`, `C-x b`, isearch prompt, and messages (echo area). It supports history and basic completion (prefix + substring).
 
 ### 4.8 Search
 
 - Incremental search (`C-s`, `C-r`) with wrap-around and highlighting.
 - `M-%` query-replace.
-- Regex search (`C-M-s`) via the `regex` crate, run over rope chunks.
+- Regex search (`C-M-s`, `C-M-%`) via [`regex-cursor`](https://crates.io/crates/regex-cursor), which runs the `regex` crate's engines directly over rope chunks, so the buffer is never copied into a `String`. Backward search looks at a growing window before point (4 KiB, then doubling) and takes the last match.
+- `rustmacs_core::search::Searcher` hides whether a search is literal or a regexp from isearch, query-replace and lazy highlighting.
 
 ### 4.9 Rendering (`rustmacs-tui`)
 
@@ -146,15 +149,16 @@ loop {
 
 ### 4.11 Modes and syntax highlighting
 
-- Major mode chosen by file extension (`fundamental-mode`, `text-mode`, `rust-mode`, `typescript-mode`, ...).
-- Phase 1: simple regex/keyword-based highlighting, computed only for visible lines.
+- Major mode chosen by file name or extension (`fundamental-mode`, `text-mode`, `rust-mode`, `typescript-mode`, ...); every mode is also an `M-x` command.
+- Phase 2: keyword-based highlighting (keywords, types, constants, strings, comments, numbers), computed only for visible lines. A mode's syntax is a small table: keyword lists, line-comment prefixes, multi-line blocks (block comments, template literals, triple-quoted strings) and quote characters.
+- Whether the first visible line starts inside a multi-line block is found by scanning up to 1000 lines above the window with a byte-level pass that tracks only that state; it costs about 1 ms per frame in the middle of a 100 MB file.
 - Later (optional Cargo feature): tree-sitter based highlighting, with grammars loaded on demand so they do not bloat the base binary.
 
 ### 4.12 Files and persistence
 
 - Save is atomic: write to a temp file in the same directory, then rename.
 - Backup files (`file~`) and auto-save (`#file#`) are optional and off by default for the MVP.
-- Detect external modification on save and on focus.
+- Detect external modification: each buffer records the file's modification time and size when read or written. Visible buffers are checked when the terminal regains focus (focus events), when switching buffers, and at most every 2 s while typing. Unmodified buffers are reverted (undo history cleared); modified ones get a one-time warning, and `save-buffer` asks before overwriting.
 
 ## 5. Configuration
 
@@ -180,7 +184,7 @@ See [macros.md](macros.md). Summary: embedded **QuickJS** (via `rquickjs`) + Typ
 | Rope | `ropey` | Mature, fast, low memory |
 | Terminal | `crossterm` | Cross-platform, small |
 | Unicode | `unicode-segmentation`, `unicode-width` | Correct cursor movement and column widths |
-| Regex | `regex` | Linear-time, no backtracking blowups |
+| Regex | `regex-cursor` (the `regex` engines over ropes) | Linear-time, no backtracking blowups, searches the rope without copying |
 | JS engine | `rquickjs` (QuickJS) | ~1 MB, fast startup, embeddable |
 | TS → JS | `oxc` (transformer) | Fast pure-Rust type stripping |
 | Config | `toml`, `serde` | Standard |

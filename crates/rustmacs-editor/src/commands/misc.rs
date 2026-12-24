@@ -12,6 +12,7 @@ pub(super) fn register(r: &mut Registry) {
     r.add("negative-argument", negative_argument);
     r.add("goto-line", goto_line);
     r.add("toggle-truncate-lines", toggle_truncate_lines);
+    r.add("mark-whole-buffer", mark_whole_buffer);
 }
 
 fn keyboard_quit(ctx: &mut CommandContext<'_>) -> CommandResult {
@@ -107,10 +108,22 @@ fn go_to_line(ed: &mut Editor, n: i64) {
     b.set_point(start);
 }
 
+/// `C-x h`: point at the start, mark at the end, region active.
+fn mark_whole_buffer(ctx: &mut CommandContext<'_>) -> CommandResult {
+    let b = ctx.editor.buf_mut();
+    let len = b.len_chars();
+    b.push_mark(len, true);
+    b.set_point(0);
+    ctx.editor.message("Mark set");
+    Ok(())
+}
+
 fn toggle_truncate_lines(ctx: &mut CommandContext<'_>) -> CommandResult {
     let ed = &mut *ctx.editor;
     ed.config.truncate_lines = !ed.config.truncate_lines;
-    ed.window.top_row = 0;
+    for w in &mut ed.windows {
+        w.top_row = 0;
+    }
     let state = if ed.config.truncate_lines {
         "enabled"
     } else {

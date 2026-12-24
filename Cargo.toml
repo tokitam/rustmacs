@@ -15,6 +15,7 @@ rustmacs-keymap = { path = "crates/rustmacs-keymap" }
 rustmacs-editor = { path = "crates/rustmacs-editor" }
 rustmacs-tui = { path = "crates/rustmacs-tui" }
 ropey = "1.6"
+regex-cursor = "0.1.5"
 unicode-segmentation = "1.12"
 unicode-width = "0.2"
 crossterm = "0.28"

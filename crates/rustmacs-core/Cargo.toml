@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 ropey.workspace = true
+regex-cursor.workspace = true
 unicode-segmentation.workspace = true
 
 [lints]

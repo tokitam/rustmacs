@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 use super::{CommandContext, CommandResult, Registry};
 use crate::editor::Editor;
 use crate::minibuffer::Completion;
-use crate::util;
+use crate::{modes, util};
 
 pub(super) fn register(r: &mut Registry) {
     r.add("find-file", find_file);
     r.add("save-buffer", save_buffer);
     r.add("write-file", write_file);
     r.add("save-buffers-kill-terminal", save_buffers_kill_terminal);
+    r.add("save-some-buffers", save_some_buffers);
 }
 
 /// The directory of the current buffer's file, or the working directory.
@@ -46,13 +47,34 @@ fn save_buffer(ctx: &mut CommandContext<'_>) -> CommandResult {
         ed.message("(No changes need to be saved)");
         return Ok(());
     }
+    if ed.buffer().changed_on_disk() {
+        let shown = ed.buffer().path().map(util::abbreviate).unwrap_or_default();
+        ed.y_or_n(
+            format!("{shown} changed on disk; save anyway? (y or n) "),
+            Box::new(|ed, yes| {
+                if yes {
+                    if let Err(e) = save_current(ed) {
+                        ed.message(e.0);
+                    }
+                }
+            }),
+        );
+        return Ok(());
+    }
     save_current(ed)
 }
 
 fn save_current(ed: &mut Editor) -> CommandResult {
-    let b = ed.main_buf_mut();
-    let shown = b.path().map(util::abbreviate).unwrap_or_default();
+    let idx = ed.cur();
+    save_index(ed, idx)
+}
+
+fn save_index(ed: &mut Editor, idx: usize) -> CommandResult {
+    let b = &mut ed.buffers[idx];
+    let path = b.path().map(Path::to_path_buf).unwrap_or_default();
+    let shown = util::abbreviate(&path);
     b.save().map_err(|e| format!("Error saving {shown}: {e}"))?;
+    ed.disk_warned.remove(&path);
     ed.message(format!("Wrote {shown}"));
     Ok(())
 }
@@ -94,20 +116,60 @@ fn write_file(ctx: &mut CommandContext<'_>) -> CommandResult {
 
 fn write_to(ed: &mut Editor, path: PathBuf) -> CommandResult {
     ed.main_buf_mut().set_path(path.clone());
-    let name = ed.unique_name(&rustmacs_core::buffer::file_name(&path), Some(ed.current));
-    ed.main_buf_mut().set_name(name);
+    let name = ed.unique_name(&rustmacs_core::buffer::file_name(&path), Some(ed.cur()));
+    let b = ed.main_buf_mut();
+    b.set_name(name);
+    if b.major_mode() == rustmacs_core::buffer::DEFAULT_MODE {
+        b.set_major_mode(modes::for_path(&path).name);
+    }
     save_current(ed)
 }
 
-fn save_buffers_kill_terminal(ctx: &mut CommandContext<'_>) -> CommandResult {
-    let pending: Vec<usize> = ctx
-        .editor
-        .buffers
+/// Indices of buffers visiting a file that have unsaved changes.
+fn modified_file_buffers(ed: &Editor) -> Vec<usize> {
+    ed.buffers
         .iter()
         .enumerate()
         .filter(|(_, b)| b.is_modified() && b.path().is_some())
         .map(|(i, _)| i)
-        .collect();
+        .collect()
+}
+
+/// `C-x s`: offers to save each modified file.
+fn save_some_buffers(ctx: &mut CommandContext<'_>) -> CommandResult {
+    let pending = modified_file_buffers(ctx.editor);
+    if pending.is_empty() {
+        ctx.editor.message("(No files need saving)");
+    } else {
+        ask_to_save_some(ctx.editor, pending);
+    }
+    Ok(())
+}
+
+fn ask_to_save_some(ed: &mut Editor, mut pending: Vec<usize>) {
+    if pending.is_empty() {
+        return;
+    }
+    let idx = pending.remove(0);
+    let shown = ed.buffers[idx]
+        .path()
+        .map(util::abbreviate)
+        .unwrap_or_default();
+    ed.y_or_n(
+        format!("Save file {shown}? (y or n) "),
+        Box::new(move |ed, yes| {
+            if yes {
+                if let Err(e) = save_index(ed, idx) {
+                    return ed.message(e.0);
+                }
+            }
+            ask_to_save_some(ed, pending);
+        }),
+    );
+}
+
+fn save_buffers_kill_terminal(ctx: &mut CommandContext<'_>) -> CommandResult {
+    let pending = modified_file_buffers(ctx.editor);
     ask_to_save(ctx.editor, pending, false);
     Ok(())
 }

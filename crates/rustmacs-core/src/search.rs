@@ -1,7 +1,12 @@
-//! Literal text search over a rope (KMP, linear time).
+//! Text search over a rope: literal (KMP, linear time) and regexps
+//! (`regex-cursor`, which runs the `regex` engines over rope chunks).
 //!
 //! Positions are char indices. Matching with `fold` compares lower-cased chars.
 
+use regex_cursor::Input;
+use regex_cursor::engines::meta::Regex as MetaRegex;
+use regex_cursor::regex_automata::Anchored;
+use regex_cursor::regex_automata::util::syntax;
 use ropey::Rope;
 
 /// Emacs "smart case": fold case unless the needle contains an upper-case letter.
@@ -120,6 +125,176 @@ pub fn find_all(haystack: &str, needle: &str, fold: bool) -> Vec<(usize, usize)>
     out
 }
 
+/// Smart case for regexps: like [`smart_case_fold`], but upper-case letters
+/// in escapes (`\S`, `\W`, `\D`, ...) do not count.
+pub fn smart_case_fold_regex(pattern: &str) -> bool {
+    let mut escaped = false;
+    for c in pattern.chars() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c.is_uppercase() {
+            return false;
+        }
+    }
+    true
+}
+
+/// A compiled regular expression (Rust `regex` syntax), searched directly
+/// over the rope without copying it. `^` and `$` match at line boundaries.
+#[derive(Clone, Debug)]
+pub struct Regex {
+    re: MetaRegex,
+}
+
+/// How far back a backward regexp search looks first; doubled until it
+/// reaches the start of the buffer.
+const BACKWARD_CHUNK: usize = 4096;
+
+impl Regex {
+    /// Compiles `pattern`. The error is a short description for the echo area.
+    pub fn new(pattern: &str, fold: bool) -> Result<Self, String> {
+        MetaRegex::builder()
+            .syntax(
+                syntax::Config::new()
+                    .case_insensitive(fold)
+                    .multi_line(true),
+            )
+            .build(pattern)
+            .map(|re| Self { re })
+            .map_err(|e| {
+                let text = e
+                    .syntax_error()
+                    .map_or_else(|| e.to_string(), ToString::to_string);
+                text.lines()
+                    .rev()
+                    .find_map(|l| l.strip_prefix("error: "))
+                    .unwrap_or(&text)
+                    .to_owned()
+            })
+    }
+
+    /// The first match starting at or after `from`. Returns `(start, end)`.
+    pub fn find_forward(&self, rope: &Rope, from: usize) -> Option<(usize, usize)> {
+        let start = rope.char_to_byte(from.min(rope.len_chars()));
+        let m = self.re.find(Input::new(rope).range(start..))?;
+        Some((rope.byte_to_char(m.start()), rope.byte_to_char(m.end())))
+    }
+
+    /// The last match starting before `before`. The match may extend past it.
+    pub fn find_backward(&self, rope: &Rope, before: usize) -> Option<(usize, usize)> {
+        let before = before.min(rope.len_chars() + 1);
+        let mut chunk = BACKWARD_CHUNK;
+        loop {
+            let lo = before.saturating_sub(chunk);
+            let start = rope.char_to_byte(lo.min(rope.len_chars()));
+            let found = self
+                .re
+                .find_iter(Input::new(rope).range(start..))
+                .map(|m| (rope.byte_to_char(m.start()), rope.byte_to_char(m.end())))
+                .take_while(|m| m.0 < before)
+                .last();
+            if found.is_some() || lo == 0 {
+                return found;
+            }
+            chunk = chunk.saturating_mul(2);
+        }
+    }
+
+    /// The text of each capture group of the match starting at `start`
+    /// (group 0 is the whole match).
+    pub fn captures_at(&self, rope: &Rope, start: usize) -> Option<Vec<Option<String>>> {
+        let byte = rope.char_to_byte(start.min(rope.len_chars()));
+        let mut input = Input::new(rope).range(byte..);
+        input.set_anchored(Anchored::Yes);
+        let mut caps = self.re.create_captures();
+        self.re.captures(input, &mut caps);
+        if !caps.is_match() {
+            return None;
+        }
+        let groups = (0..caps.group_len())
+            .map(|i| {
+                caps.get_group(i).map(|span| {
+                    let (s, e) = (rope.byte_to_char(span.start), rope.byte_to_char(span.end));
+                    rope.slice(s..e).to_string()
+                })
+            })
+            .collect();
+        Some(groups)
+    }
+
+    /// All non-empty matches in `haystack`, as char ranges.
+    pub fn find_all(&self, haystack: &str) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        // Convert byte offsets to char offsets incrementally.
+        let (mut byte, mut chars) = (0, 0);
+        let mut to_char = |b: usize| {
+            chars += haystack[byte..b].chars().count();
+            byte = b;
+            chars
+        };
+        for m in self.re.find_iter(Input::new(haystack)) {
+            if m.start() == m.end() {
+                continue;
+            }
+            let s = to_char(m.start());
+            let e = to_char(m.end());
+            out.push((s, e));
+        }
+        out
+    }
+}
+
+/// Expands an Emacs-style replacement: `\&` is the whole match, `\1` … `\9`
+/// a capture group and `\\` a backslash.
+pub fn expand_replacement(template: &str, groups: &[Option<String>]) -> String {
+    let group = |i: usize| groups.get(i).and_then(|g| g.as_deref()).unwrap_or("");
+    let mut out = String::with_capacity(template.len());
+    let mut chars = template.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('&') => out.push_str(group(0)),
+            Some(d @ '0'..='9') => out.push_str(group(d as usize - '0' as usize)),
+            Some('\\') | None => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+        }
+    }
+    out
+}
+
+/// A search string: literal text or a regexp.
+#[derive(Clone, Debug)]
+pub enum Searcher {
+    Literal { needle: String, fold: bool },
+    Regex(Regex),
+}
+
+impl Searcher {
+    /// All non-empty matches in `haystack`, as char ranges.
+    pub fn find_all(&self, haystack: &str) -> Vec<(usize, usize)> {
+        match self {
+            Self::Literal { needle, fold } => find_all(haystack, needle, *fold),
+            Self::Regex(re) => re.find_all(haystack),
+        }
+    }
+
+    /// The first match starting at or after `from`.
+    pub fn find_forward(&self, rope: &Rope, from: usize) -> Option<(usize, usize)> {
+        match self {
+            Self::Literal { needle, fold } => search_forward(rope, from, needle, *fold),
+            Self::Regex(re) => re.find_forward(rope, from),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +331,62 @@ mod tests {
         let rope = Rope::from_str("日本語の日本");
         assert_eq!(search_forward(&rope, 1, "日本", true), Some((4, 6)));
         assert_eq!(find_all("日本語の日本", "日本", true), vec![(0, 2), (4, 6)]);
+    }
+
+    #[test]
+    fn regex_forward_backward_over_rope() {
+        let rope = Rope::from_str("foo1 bar22\n日本3 baz");
+        let re = Regex::new(r"\d+", true).unwrap();
+        assert_eq!(re.find_forward(&rope, 0), Some((3, 4)));
+        assert_eq!(re.find_forward(&rope, 4), Some((8, 10)));
+        assert_eq!(re.find_forward(&rope, 11), Some((13, 14)));
+        assert_eq!(re.find_backward(&rope, 13), Some((8, 10)));
+        assert_eq!(re.find_backward(&rope, 14), Some((13, 14)));
+        assert_eq!(re.find_backward(&rope, 3), None);
+        // `^` matches at line starts only, also when searching from mid-buffer.
+        let re = Regex::new(r"^\w+", true).unwrap();
+        assert_eq!(re.find_forward(&rope, 1), Some((11, 14)));
+    }
+
+    #[test]
+    fn regex_backward_across_chunks() {
+        let text = format!("x{}", "-".repeat(10_000));
+        let rope = Rope::from_str(&text);
+        let re = Regex::new("x", true).unwrap();
+        assert_eq!(re.find_backward(&rope, rope.len_chars()), Some((0, 1)));
+    }
+
+    #[test]
+    fn regex_case_and_errors() {
+        assert!(smart_case_fold_regex(r"\Sfoo"));
+        assert!(!smart_case_fold_regex(r"Foo"));
+        let rope = Rope::from_str("FOO");
+        assert!(
+            Regex::new("foo", true)
+                .unwrap()
+                .find_forward(&rope, 0)
+                .is_some()
+        );
+        assert!(
+            Regex::new("foo", false)
+                .unwrap()
+                .find_forward(&rope, 0)
+                .is_none()
+        );
+        let err = Regex::new("(foo", true).unwrap_err();
+        assert!(err.contains("unclosed"), "{err}");
+    }
+
+    #[test]
+    fn regex_captures_and_replacement() {
+        let rope = Rope::from_str("x = key: value");
+        let re = Regex::new(r"(\w+): (\w+)", true).unwrap();
+        let groups = re.captures_at(&rope, 4).unwrap();
+        assert_eq!(groups[0].as_deref(), Some("key: value"));
+        assert_eq!(
+            expand_replacement(r"\2=\1 (\&) \\", &groups),
+            r"value=key (key: value) \"
+        );
+        assert_eq!(re.find_all("a: b 日本: c"), vec![(0, 4), (5, 10)]);
     }
 }

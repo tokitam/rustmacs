@@ -30,6 +30,7 @@ fn kill(ed: &mut Editor, start: usize, end: usize, backward: bool) -> CommandRes
     } else {
         ed.kill_ring.push(text);
     }
+    ed.copy_to_clipboard();
     ed.this_command = KILL.into();
     Ok(())
 }
@@ -95,6 +96,7 @@ fn kill_ring_save(ctx: &mut CommandContext<'_>) -> CommandResult {
     let (start, end) = region(ctx.editor)?;
     let text = ctx.editor.buf().slice(start, end);
     ctx.editor.kill_ring.push(text);
+    ctx.editor.copy_to_clipboard();
     ctx.editor.buf_mut().deactivate_mark();
     Ok(())
 }

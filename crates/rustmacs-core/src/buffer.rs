@@ -4,6 +4,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use ropey::{Rope, RopeBuilder};
 
@@ -35,6 +36,26 @@ impl fmt::Display for EditError {
 
 impl std::error::Error for EditError {}
 
+/// What the file looked like on disk when it was last read or written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiskStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl DiskStamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        })
+    }
+}
+
+/// The major mode a buffer starts in.
+pub const DEFAULT_MODE: &str = "fundamental-mode";
+
 #[derive(Debug)]
 pub struct Buffer {
     name: String,
@@ -49,7 +70,10 @@ pub struct Buffer {
     lossy: bool,
     line_ending: LineEnding,
     undo: UndoList,
+    undo_enabled: bool,
     version: u64,
+    disk_stamp: Option<DiskStamp>,
+    major_mode: String,
 }
 
 impl Buffer {
@@ -73,7 +97,10 @@ impl Buffer {
             lossy: false,
             line_ending: LineEnding::Lf,
             undo: UndoList::default(),
+            undo_enabled: true,
             version: 0,
+            disk_stamp: None,
+            major_mode: DEFAULT_MODE.to_owned(),
         }
     }
 
@@ -86,6 +113,7 @@ impl Buffer {
         buffer.line_ending = line_ending;
         buffer.lossy = lossy;
         buffer.read_only = lossy || fs::metadata(path).is_ok_and(|m| m.permissions().readonly());
+        buffer.disk_stamp = DiskStamp::of(path);
         Ok(buffer)
     }
 
@@ -110,6 +138,7 @@ impl Buffer {
 
     pub fn set_path(&mut self, path: PathBuf) {
         self.path = Some(path);
+        self.disk_stamp = None;
     }
 
     pub fn rope(&self) -> &Rope {
@@ -246,6 +275,24 @@ impl Buffer {
         self.line_ending
     }
 
+    pub fn set_modified(&mut self, modified: bool) {
+        self.modified = modified;
+    }
+
+    /// Stops recording undo information (for logs such as `*Messages*`).
+    pub fn disable_undo(&mut self) {
+        self.undo_enabled = false;
+        self.undo = UndoList::default();
+    }
+
+    pub fn major_mode(&self) -> &str {
+        &self.major_mode
+    }
+
+    pub fn set_major_mode(&mut self, mode: impl Into<String>) {
+        self.major_mode = mode.into();
+    }
+
     /// Incremented on every change; used to detect modifications.
     pub fn version(&self) -> u64 {
         self.version
@@ -266,15 +313,17 @@ impl Buffer {
         }
         let pos = pos.min(self.len_chars());
         let n = text.chars().count();
-        self.undo.record(
-            Change {
-                pos,
-                removed: String::new(),
-                inserted: text.to_owned(),
-            },
-            self.point,
-            !self.modified,
-        );
+        if self.undo_enabled {
+            self.undo.record(
+                Change {
+                    pos,
+                    removed: String::new(),
+                    inserted: text.to_owned(),
+                },
+                self.point,
+                !self.modified,
+            );
+        }
         self.text.insert(pos, text);
         if self.point >= pos {
             self.point += n;
@@ -303,15 +352,17 @@ impl Buffer {
             return Ok(String::new());
         }
         let removed = self.slice(start, end);
-        self.undo.record(
-            Change {
-                pos: start,
-                removed: removed.clone(),
-                inserted: String::new(),
-            },
-            self.point,
-            !self.modified,
-        );
+        if self.undo_enabled {
+            self.undo.record(
+                Change {
+                    pos: start,
+                    removed: removed.clone(),
+                    inserted: String::new(),
+                },
+                self.point,
+                !self.modified,
+            );
+        }
         self.text.remove(start..end);
         let adjust = |p: &mut usize| {
             if *p >= end {
@@ -375,6 +426,40 @@ impl Buffer {
         self.modified = false;
         self.lossy = false;
         self.undo.mark_saved();
+        self.disk_stamp = DiskStamp::of(&path);
+        Ok(())
+    }
+
+    /// True if the visited file was changed by another program since it was
+    /// last read or written. A file that has disappeared does not count.
+    pub fn changed_on_disk(&self) -> bool {
+        let (Some(path), Some(stamp)) = (&self.path, self.disk_stamp) else {
+            return false;
+        };
+        DiskStamp::of(path).is_some_and(|now| now != stamp)
+    }
+
+    /// Replaces the text with the file's current contents. Point and mark are
+    /// kept (clamped to the new length); the undo history is cleared, since
+    /// it describes the old text.
+    pub fn revert(&mut self) -> io::Result<()> {
+        let Some(path) = self.path.clone() else {
+            return Err(io::Error::other("buffer is not visiting a file"));
+        };
+        let (text, line_ending, lossy) = read_rope(File::open(&path)?, READ_CHUNK)?;
+        self.text = text;
+        self.line_ending = line_ending;
+        self.lossy = lossy;
+        self.read_only = lossy || fs::metadata(&path).is_ok_and(|m| m.permissions().readonly());
+        let len = self.len_chars();
+        self.point = self.point.min(len);
+        self.mark = self.mark.map(|m| m.min(len));
+        self.mark_active = false;
+        self.mark_ring.iter_mut().for_each(|m| *m = (*m).min(len));
+        self.undo = UndoList::default();
+        self.modified = false;
+        self.version += 1;
+        self.disk_stamp = DiskStamp::of(&path);
         Ok(())
     }
 
@@ -593,6 +678,41 @@ mod tests {
         b.set_read_only(true);
         assert!(b.insert(0, "y").is_err());
         assert!(b.delete(0, 1).is_err());
+    }
+
+    #[test]
+    fn detects_external_change_and_reverts() {
+        let dir = temp_dir("disk");
+        let path = dir.join("a.txt");
+        fs::write(&path, "one\n").unwrap();
+        let mut b = Buffer::from_file(&path).unwrap();
+        assert!(!b.changed_on_disk());
+        b.set_point(3);
+        b.insert(0, "x").unwrap();
+        b.save().unwrap();
+        assert!(!b.changed_on_disk());
+
+        fs::write(&path, "changed by someone else\n").unwrap();
+        assert!(b.changed_on_disk());
+        b.revert().unwrap();
+        assert_eq!(b.text(), "changed by someone else\n");
+        assert_eq!(b.point(), 4);
+        assert!(!b.is_modified() && !b.changed_on_disk());
+        // The old undo history no longer applies.
+        assert!(!b.undo().unwrap());
+
+        fs::remove_file(&path).unwrap();
+        assert!(!b.changed_on_disk());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn disabled_undo_records_nothing() {
+        let mut b = Buffer::new("log");
+        b.disable_undo();
+        b.insert(0, "line\n").unwrap();
+        assert!(!b.undo().unwrap());
+        assert_eq!(b.text(), "line\n");
     }
 
     #[test]

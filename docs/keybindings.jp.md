@@ -72,7 +72,7 @@ query-replace 中: `y` / `SPC` で置換、`n` / `DEL` でスキップ、`!` で
 | キー | コマンド |
 |---|---|
 | `RET`、`C-j` | `exit-minibuffer` |
-| `TAB` | `minibuffer-complete`（コマンド名、ファイル名） |
+| `TAB` | `minibuffer-complete`（コマンド名、ファイル名、バッファ名） |
 | `M-p`、`<up>` / `M-n`、`<down>` | `previous-history-element` / `next-history-element` |
 | `C-g` | 取り消し |
 
@@ -80,18 +80,45 @@ query-replace 中: `y` / `SPC` で置換、`n` / `DEL` でスキップ、`!` で
 
 ## フェーズ 2（バッファとウィンドウ）
 
+### バッファ
+
 | キー | コマンド |
 |---|---|
-| `C-x b` | `switch-to-buffer` |
+| `C-x b` | `switch-to-buffer`（`RET` だけなら直前の別バッファへ。新しい名前を入れるとバッファを作成。`TAB` で補完） |
+| `C-x k` | `kill-buffer`（変更済みのファイルは確認してから削除） |
 | `C-x C-b` | `list-buffers` |
-| `C-x k` | `kill-buffer` |
-| `C-x 2` / `C-x 3` | `split-window-below` / `split-window-right` |
-| `C-x o` | `other-window` |
-| `C-x 0` / `C-x 1` | `delete-window` / `delete-other-windows` |
+| `C-x <left>` / `C-x <right>` | `previous-buffer` / `next-buffer` |
+| `C-x s` | `save-some-buffers` |
 | `C-x h` | `mark-whole-buffer` |
-| 複数バッファ時の `C-x C-s`、`C-x s` | `save-some-buffers` |
+| `M-x revert-buffer` | ファイルをディスクから読み直す |
+| `M-x rust-mode`、`M-x text-mode` など | メジャーモードを変更 |
+
+`*scratch*` は起動時のバッファです。`*Messages*` にはエコーエリアのメッセージが直近 1000 行まで残ります。
+
+`*Buffer List*` の中では: `RET` / `f` でその行のバッファを表示、`o` で別のウィンドウに表示、`d` / `k` で削除の印を付ける、`u` で印を外す、`x` で印を付けたバッファを削除、`g` で更新、`n` / `p` / `SPC` で移動、`q` で終了（一覧のために開いたウィンドウは閉じます）。列の意味: `C` の `.` = 一覧を開く前のカレントバッファ、`D` = 削除の印。`R` の `%` = 読み取り専用。`M` の `*` = 変更あり。
+
+### ウィンドウ
+
+| キー | コマンド |
+|---|---|
+| `C-x 2` / `C-x 3` | `split-window-below` / `split-window-right` |
+| `C-x o` | `other-window`（前置引数でその数だけ進む。負なら戻る） |
+| `C-x 0` / `C-x 1` | `delete-window` / `delete-other-windows` |
+| `C-M-v` | `scroll-other-window`（戻すには `M-x scroll-other-window-down`） |
+
+### 正規表現の検索と置換
+
+| キー | コマンド |
+|---|---|
 | `C-M-s` / `C-M-r` | `isearch-forward-regexp` / `isearch-backward-regexp` |
 | `C-M-%` | `query-replace-regexp` |
+| `M-x replace-string` / `M-x replace-regexp` | ポイントから末尾までのマッチを確認なしですべて置換 |
+
+インクリメンタル検索中に `M-r` を押すと、文字列検索と正規表現検索が切り替わります。正規表現が途中（例: `(foo`）のときは、その理由をプロンプトの `[...]` に表示します。
+
+正規表現は Rust の [`regex` 構文](https://docs.rs/regex/latest/regex/#syntax) です: `(…)` のグループ、`\d`、`\w`、`\s`、`\b`、`[…]`、`|`、`*?`。`^` と `$` は行の境界にマッチします。正規表現に大文字が含まれない限り（`\S` のようなエスケープ内は除く）大文字小文字を区別しません。置換文字列では `\&` がマッチ全体、`\1`〜`\9` がグループ、`\\` がバックスラッシュです。
+
+多くの端末は `C-M-%` を送れないため、`M-x query-replace-regexp` を使ってください。
 
 ## フェーズ 3（キーボードマクロと矩形）
 

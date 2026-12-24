@@ -17,6 +17,22 @@ pub(crate) enum Completion {
     /// Command names; the input must name an existing command.
     Commands,
     Files,
+    /// Buffer names. Empty input (the default) is always accepted.
+    Buffers {
+        require_match: bool,
+    },
+}
+
+impl Completion {
+    fn requires_match(self) -> bool {
+        matches!(
+            self,
+            Self::Commands
+                | Self::Buffers {
+                    require_match: true
+                }
+        )
+    }
 }
 
 pub(crate) struct Minibuffer {
@@ -76,21 +92,35 @@ fn candidates(ed: &Editor, completion: Completion, input: &str) -> Vec<String> {
     match completion {
         Completion::None => Vec::new(),
         Completion::Files => util::file_candidates(input),
-        Completion::Commands => {
-            let prefixed: Vec<String> = ed
-                .command_names()
-                .filter(|n| n.starts_with(input))
-                .map(str::to_owned)
+        Completion::Commands => matching(ed.command_names().collect(), input),
+        Completion::Buffers { .. } => {
+            // Most recently used first; internal (space-prefixed) buffers only on request.
+            let names = ed
+                .buffer_order
+                .iter()
+                .map(|&i| ed.buffers[i].name())
+                .filter(|n| !n.starts_with(' ') || input.starts_with(' '))
                 .collect();
-            if !prefixed.is_empty() {
-                return prefixed;
-            }
-            ed.command_names()
-                .filter(|n| n.contains(input))
-                .map(str::to_owned)
-                .collect()
+            matching(names, input)
         }
     }
+}
+
+/// Names starting with `input`, or else names containing it.
+fn matching(names: Vec<&str>, input: &str) -> Vec<String> {
+    let prefixed: Vec<String> = names
+        .iter()
+        .filter(|n| n.starts_with(input))
+        .map(|n| (*n).to_owned())
+        .collect();
+    if !prefixed.is_empty() {
+        return prefixed;
+    }
+    names
+        .iter()
+        .filter(|n| n.contains(input))
+        .map(|n| (*n).to_owned())
+        .collect()
 }
 
 fn exit_minibuffer(ctx: &mut CommandContext<'_>) -> CommandResult {
@@ -99,8 +129,9 @@ fn exit_minibuffer(ctx: &mut CommandContext<'_>) -> CommandResult {
         return Err(not_in_minibuffer());
     };
     let mut input = mb.buffer.text();
-    if mb.completion == Completion::Commands {
-        let cands = candidates(ed, Completion::Commands, &input);
+    let empty_ok = matches!(mb.completion, Completion::Buffers { .. }) && input.is_empty();
+    if mb.completion.requires_match() && !empty_ok {
+        let cands = candidates(ed, mb.completion, &input);
         if !cands.contains(&input) {
             match cands.as_slice() {
                 [only] => input = only.clone(),

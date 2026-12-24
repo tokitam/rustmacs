@@ -3,7 +3,9 @@
 use std::io::{self, Write};
 use std::sync::Once;
 
-use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::event::{
+    DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
+};
 use crossterm::style::{Attribute, SetAttribute};
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, execute};
@@ -16,7 +18,12 @@ impl Guard {
         install_panic_hook();
         terminal::enable_raw_mode()?;
         let guard = Self;
-        execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableFocusChange
+        )?;
         // Save the window title (xterm title stack) so it can be restored.
         let _ = write!(io::stdout(), "\x1b[22;0t");
         Ok(guard)
@@ -35,6 +42,7 @@ fn restore() {
     let _ = execute!(
         out,
         SetAttribute(Attribute::Reset),
+        DisableFocusChange,
         DisableBracketedPaste,
         LeaveAlternateScreen,
         cursor::Show
