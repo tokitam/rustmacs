@@ -3,11 +3,13 @@
 //! Every key binding resolves to a named command here; `M-x` can run any of
 //! them by name.
 
+mod buffers;
 mod editing;
 mod files;
 mod killing;
 mod misc;
 mod movement;
+mod windows;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -103,6 +105,8 @@ pub(crate) fn builtins() -> Registry {
     killing::register(&mut r);
     files::register(&mut r);
     misc::register(&mut r);
+    buffers::register(&mut r);
+    windows::register(&mut r);
     crate::minibuffer::register(&mut r);
     crate::isearch::register(&mut r);
     crate::replace::register(&mut r);

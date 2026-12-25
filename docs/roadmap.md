@@ -40,18 +40,42 @@ Each phase ends with a usable editor. Performance targets from [architecture.md]
 
 **Notes on Phase 1 scope:**
 
-- `C-x C-f` already opens additional buffers (visiting an open file switches to it), but there are no commands yet to switch between them; those come in Phase 2.
+- `C-x C-f` already opens additional buffers (visiting an open file switches to it), but there are no commands yet to switch between them; those come in Phase 2 (done).
 - `C-n` / `C-p` move by logical lines, not by screen (visual) lines as Emacs does by default.
 - `toggle-truncate-lines` is global rather than per buffer.
 
 ## Phase 2 — Multiple buffers and windows
 
-- [ ] Buffer list, `C-x b`, `C-x k`, `*scratch*` / `*Messages*` buffers
-- [ ] Window splitting and navigation
-- [ ] Regex search / replace
-- [ ] Major modes by file extension, keyword-based syntax highlighting (visible lines only)
-- [ ] External modification detection
-- [ ] OSC 52 clipboard integration
+- [x] Buffer list, `C-x b`, `C-x k`, `*scratch*` / `*Messages*` buffers
+- [x] Window splitting and navigation
+- [x] Regex search / replace
+- [x] Major modes by file extension, keyword-based syntax highlighting (visible lines only)
+- [x] External modification detection
+- [x] OSC 52 clipboard integration
+
+**Result (macOS, release build, in a pseudo-terminal):**
+
+| Metric | Target | Measured |
+|---|---|---|
+| Startup to first frame | < 20 ms | ~3–10 ms |
+| Open a 100 MB `.rs` file (highlighted) to first frame | < 1 s | ~35 ms |
+| Keystroke to screen update, middle of the 100 MB file, highlighted | < 16 ms | ~1–2 ms (one window), ~2–3 ms (two windows) |
+| Keystroke to screen update, same file as plain text | < 16 ms | < 1 ms |
+| Resident memory, empty buffer | < 10 MB | 3.0 MB |
+| Resident memory, 100 MB file, two windows | — | 120 MB |
+| Release binary size (`release` / `release-size` profile) | < 5 MB | ~2.3 MB / ~1.7 MB |
+
+The binary grew by about 1.2 MB, almost all of it the regex engine (`regex-cursor`, which runs the `regex` crate's engines directly over the rope).
+
+**Notes on Phase 2 scope:**
+
+- Regexps use Rust [`regex` syntax](https://docs.rs/regex/latest/regex/#syntax) (`(…)`, `\d`, `\b`), not Emacs syntax. `^` / `$` match at line boundaries. Replacements use Emacs-style `\&` and `\1`…`\9`.
+- Windows split in half; there are no resize commands yet (`C-x ^`, `C-x }`, `balance-windows`).
+- Two windows showing the same buffer keep their own point, but a non-selected window's point does not move with edits made in the other window (it is only clamped to the buffer size).
+- Multi-line comments and strings are recognized by scanning at most 1000 lines above the window; lines longer than 10 000 bytes are not highlighted.
+- Files changed on disk are checked when the terminal regains focus, when switching to a buffer, before saving, and at most every 2 seconds while typing. Unmodified buffers are reverted automatically; modified ones get a warning, and saving asks for confirmation.
+- `C-x C-b` selects the `*Buffer List*` window (Emacs leaves it unselected).
+- The clipboard is written only (OSC 52); paste from the system clipboard with the terminal's paste key (bracketed paste). Kills over 100 KB are not copied.
 
 ## Phase 3 — Power editing
 

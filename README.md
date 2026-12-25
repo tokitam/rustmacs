@@ -2,7 +2,7 @@
 
 A lightweight, terminal-based text editor written in Rust, with Emacs keybindings and (in the future) TypeScript-powered macros.
 
-> **Status:** Phase 1 (MVP) is implemented: a fast single-window editor with the core Emacs editing keys. TypeScript macros are planned for Phase 4. See the [roadmap](docs/roadmap.md).
+> **Status:** Phases 1–2 are implemented: the core Emacs editing keys, multiple buffers and split windows, regexp search and replace, keyword syntax highlighting, external-change detection and OSC 52 clipboard copy. TypeScript macros are planned for Phase 4. See the [roadmap](docs/roadmap.md).
 >
 > 日本語版: [README.jp.md](README.jp.md)
 

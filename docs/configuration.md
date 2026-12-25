@@ -18,7 +18,8 @@ TypeScript configuration (`init.ts`) arrives in Phase 4; see [macros.md](macros.
 | `tab_width` | integer (1–16) | `8` | Display width of a TAB character |
 | `indent_tabs_mode` | boolean | `false` | `TAB` inserts a TAB character instead of spaces up to the next tab stop |
 | `truncate_lines` | boolean | `false` | Truncate long lines (`$` marks hidden text) instead of wrapping them (`\` marks a continued line). Toggle at runtime with `C-x x t` |
-| `mode_line_animation` | boolean | `true` | Play a one-line animation in a fixed 11-column window at the right end of the mode line: a swimming fish (`~~><>~~`), a heartbeat pulse (`-^v^-`) or a scanner light (`[--.oO----]`). One is chosen at random, plays three loops, then a different one follows. About 8 frames per second; only the changed cells are redrawn. When `false`, `.ooOOOOOoo.` is shown still |
+| `mode_line_animation` | boolean | `true` | Play a one-line animation in a fixed 11-column window at the right end of the mode line: a swimming fish (`~~><>~~`), a heartbeat pulse (`-^v^-`) or a scanner light (`[--.oO----]`). One is chosen at random, plays three loops, then a different one follows. About 8 frames per second; only the changed cells are redrawn. When `false`, `.ooOOOOOoo.` is shown still. Only the selected window's mode line plays it |
+| `clipboard` | boolean | `true` | Copy killed text (`C-k`, `C-w`, `M-w`, ...) to the system clipboard with the OSC 52 escape sequence. Works over SSH; in tmux, set `set-clipboard on`. Kills over 100 KB are not copied. Terminals without OSC 52 support (e.g. macOS Terminal.app) ignore it |
 
 ## Theme
 
@@ -29,9 +30,18 @@ Each face under `[theme]` accepts `fg`, `bg`, `bold`, `reverse` and `underline`.
 | `region` | The active region | white on blue |
 | `isearch` | The current search match | white on magenta |
 | `lazy_highlight` | Other visible matches | black on cyan |
-| `mode_line` | The mode line (and the start-up screen accent) | bold white on Rust orange (palette index `166`, `#d75f00`) |
+| `mode_line` | The mode line of the selected window (and the start-up screen accent) | bold white on Rust orange (palette index `166`, `#d75f00`) |
+| `mode_line_inactive` | Mode lines of the other windows | light grey on dark grey (palette `252` on `239`) |
 | `minibuffer_prompt` | Prompts in the echo area | bold cyan |
-| `fringe` | The `\` and `$` line markers | bright black |
+| `fringe` | The `\` and `$` line markers, and the `\|` divider between side-by-side windows | bright black |
+| `keyword` | Keywords (syntax highlighting) | orange (palette `208`) |
+| `type` | Type names | cyan |
+| `constant` | `true`, `false`, `null`, ... | magenta |
+| `string` | String and char literals | green |
+| `comment` | Comments | bright black |
+| `number` | Numbers | magenta |
+
+Syntax highlighting is keyword based and depends on the major mode, which is chosen from the file name: Rust, TypeScript, JavaScript, JSON, Python, C, C++, Go, PHP, CSS, Shell-script, Makefile, TOML, YAML, Markdown and Text. Other files use Fundamental mode (no highlighting). Change it with `M-x <name>-mode`.
 
 Colors can be:
 

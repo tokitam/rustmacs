@@ -6,7 +6,11 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use rustmacs_core::Buffer;
+
+use crate::config::Config;
 use crate::editor::Editor;
+use crate::window::{Rect, Window};
 
 /// Caret notation for C0 controls and DEL (`^A`, `^?`).
 pub fn caret_char(c: char) -> Option<char> {
@@ -105,47 +109,52 @@ pub fn row_of(rows: &[Row], off: usize) -> usize {
         .unwrap_or(rows.len().saturating_sub(1))
 }
 
-impl Editor {
-    /// Rows available for buffer text (screen minus mode line and echo area).
-    pub fn text_height(&self) -> usize {
-        usize::from(self.size().1).saturating_sub(2).max(1)
+/// Display geometry of one window: what fits in its text area.
+pub(crate) struct Geom<'a> {
+    buffer: &'a Buffer,
+    tab: usize,
+    wrap: Option<usize>,
+    truncate: bool,
+    /// Text rows (the window height minus the mode line).
+    height: usize,
+    width: usize,
+}
+
+impl<'a> Geom<'a> {
+    pub fn new(buffer: &'a Buffer, config: &Config, rect: Rect) -> Self {
+        let width = rect.width.max(1);
+        Self {
+            buffer,
+            tab: config.tab_width,
+            wrap: wrap_width(config, width),
+            truncate: config.truncate_lines,
+            height: rect.height.saturating_sub(1).max(1),
+            width,
+        }
     }
 
-    pub fn text_width(&self) -> usize {
-        usize::from(self.size().0).max(1)
+    pub fn height(&self) -> usize {
+        self.height
     }
 
-    /// Wrap width for text rows (the last column holds the `\` marker),
-    /// or `None` when long lines are truncated.
-    pub fn wrap_width(&self) -> Option<usize> {
-        (!self.config().truncate_lines).then(|| self.text_width().saturating_sub(1).max(1))
-    }
-
-    pub(crate) fn line_rows(&self, line: usize) -> Vec<Row> {
-        wrap_line(
-            &self.buffer().line_string(line),
-            self.wrap_width(),
-            self.config().tab_width,
-        )
+    pub fn line_rows(&self, line: usize) -> Vec<Row> {
+        wrap_line(&self.buffer.line_string(line), self.wrap, self.tab)
     }
 
     fn row_count(&self, line: usize) -> usize {
         self.line_rows(line).len()
     }
 
-    /// The (line, row) that displays the point.
-    pub(crate) fn point_row(&self) -> (usize, usize) {
-        let b = self.buffer();
-        let p = b.point();
-        let line = b.char_to_line(p);
+    /// The (line, row) that displays char position `pos`.
+    pub fn row_of_pos(&self, pos: usize) -> (usize, usize) {
+        let line = self.buffer.char_to_line(pos);
         let rows = self.line_rows(line);
-        (line, row_of(&rows, p - b.line_to_char(line)))
+        (line, row_of(&rows, pos - self.buffer.line_to_char(line)))
     }
 
     /// Screen rows from the window top to (line, row); `None` if above the top.
     /// Stops counting once `limit` is exceeded.
-    fn rows_from_top(&self, line: usize, row: usize, limit: usize) -> Option<usize> {
-        let w = self.window;
+    fn rows_from_top(&self, w: &Window, line: usize, row: usize, limit: usize) -> Option<usize> {
         if (line, row) < (w.top_line, w.top_row) {
             return None;
         }
@@ -163,10 +172,10 @@ impl Editor {
     }
 
     /// The last (line, row) shown in the window and whether it is the end of the buffer.
-    pub(crate) fn last_visible(&self) -> (usize, usize, bool) {
-        let h = self.text_height();
-        let lines = self.buffer().len_lines();
-        let (mut line, mut row) = (self.window.top_line, self.window.top_row);
+    pub fn last_visible(&self, w: &Window) -> (usize, usize, bool) {
+        let h = self.height;
+        let lines = self.buffer.len_lines();
+        let (mut line, mut row) = (w.top_line, w.top_row);
         let mut used = 0;
         loop {
             let rows = self.row_count(line);
@@ -184,48 +193,41 @@ impl Editor {
         }
     }
 
-    fn clamp_window(&mut self) {
-        let lines = self.buffer().len_lines();
-        if self.window.top_line >= lines {
-            self.window.top_line = lines - 1;
-            self.window.top_row = 0;
+    fn clamp(&self, w: &mut Window) {
+        let lines = self.buffer.len_lines();
+        if w.top_line >= lines {
+            w.top_line = lines - 1;
+            w.top_row = 0;
         }
-        let rows = self.row_count(self.window.top_line);
-        if self.window.top_row >= rows {
-            self.window.top_row = rows - 1;
+        let rows = self.row_count(w.top_line);
+        if w.top_row >= rows {
+            w.top_row = rows - 1;
         }
     }
 
-    /// Scrolls so that the point is visible, recentering when it moved off screen.
-    pub(crate) fn ensure_point_visible(&mut self) {
-        self.clamp_window();
-        let (line, row) = self.point_row();
-        let h = self.text_height();
-        match self.rows_from_top(line, row, h) {
+    /// Scrolls so that `point` is visible, recentering when it moved off screen.
+    pub fn ensure_visible(&self, w: &mut Window, point: usize) {
+        self.clamp(w);
+        let (line, row) = self.row_of_pos(point);
+        let h = self.height;
+        match self.rows_from_top(w, line, row, h) {
             Some(n) if n < h => {}
-            _ => self.recenter_at(h / 2),
+            _ => self.recenter_at(w, point, h / 2),
         }
-        if self.config().truncate_lines {
-            let b = self.buffer();
-            let line_start = b.line_to_char(line);
-            let col = display_col(
-                &b.line_string(line),
-                b.point() - line_start,
-                self.config().tab_width,
-            );
-            let width = self.text_width();
-            let hscroll = self.window.hscroll;
-            if col < hscroll || col + 1 >= hscroll + width {
-                self.window.hscroll = col.saturating_sub(width / 2);
+        if self.truncate {
+            let line_start = self.buffer.line_to_char(line);
+            let col = display_col(&self.buffer.line_string(line), point - line_start, self.tab);
+            if col < w.hscroll || col + 1 >= w.hscroll + self.width {
+                w.hscroll = col.saturating_sub(self.width / 2);
             }
         } else {
-            self.window.hscroll = 0;
+            w.hscroll = 0;
         }
     }
 
-    /// Scrolls so that the point's row is `n` rows below the window top.
-    pub(crate) fn recenter_at(&mut self, n: usize) {
-        let (mut line, mut row) = self.point_row();
+    /// Scrolls so that the row of `point` is `n` rows below the window top.
+    pub fn recenter_at(&self, w: &mut Window, point: usize, n: usize) {
+        let (mut line, mut row) = self.row_of_pos(point);
         let mut need = n;
         while need > 0 {
             if row > 0 {
@@ -240,54 +242,124 @@ impl Editor {
                 break;
             }
         }
-        self.window.top_line = line;
-        self.window.top_row = row;
+        w.top_line = line;
+        w.top_row = row;
     }
 
     /// Moves the window top `n` rows towards the end of the buffer.
-    pub(crate) fn scroll_window_down(&mut self, n: usize) {
-        let lines = self.buffer().len_lines();
+    pub fn scroll_down(&self, w: &mut Window, n: usize) {
+        let lines = self.buffer.len_lines();
         let mut left = n;
         while left > 0 {
-            let rows = self.row_count(self.window.top_line);
-            let remain = rows - 1 - self.window.top_row.min(rows - 1);
+            let rows = self.row_count(w.top_line);
+            let remain = rows - 1 - w.top_row.min(rows - 1);
             if left <= remain {
-                self.window.top_row += left;
+                w.top_row += left;
                 left = 0;
-            } else if self.window.top_line + 1 < lines {
+            } else if w.top_line + 1 < lines {
                 left -= remain + 1;
-                self.window.top_line += 1;
-                self.window.top_row = 0;
+                w.top_line += 1;
+                w.top_row = 0;
             } else {
-                self.window.top_row = rows - 1;
+                w.top_row = rows - 1;
                 left = 0;
             }
         }
     }
 
     /// Moves the window top `n` rows towards the start of the buffer.
-    pub(crate) fn scroll_window_up(&mut self, n: usize) {
+    pub fn scroll_up(&self, w: &mut Window, n: usize) {
         let mut left = n;
         while left > 0 {
-            if left <= self.window.top_row {
-                self.window.top_row -= left;
+            if left <= w.top_row {
+                w.top_row -= left;
                 left = 0;
-            } else if self.window.top_line > 0 {
-                left -= self.window.top_row + 1;
-                self.window.top_line -= 1;
-                self.window.top_row = self.row_count(self.window.top_line) - 1;
+            } else if w.top_line > 0 {
+                left -= w.top_row + 1;
+                w.top_line -= 1;
+                w.top_row = self.row_count(w.top_line) - 1;
             } else {
-                self.window.top_row = 0;
+                w.top_row = 0;
                 left = 0;
             }
         }
     }
 
     /// Char position of the start of screen row (line, row).
-    pub(crate) fn row_start(&self, line: usize, row: usize) -> usize {
+    pub fn row_start(&self, line: usize, row: usize) -> usize {
         let rows = self.line_rows(line);
         let r = rows.get(row).or(rows.last()).map_or(0, |r| r.start);
-        self.buffer().line_to_char(line) + r
+        self.buffer.line_to_char(line) + r
+    }
+}
+
+/// Wrap width for text rows in a window `width` columns wide (the last
+/// column holds the `\` marker), or `None` when long lines are truncated.
+pub fn wrap_width(config: &Config, width: usize) -> Option<usize> {
+    (!config.truncate_lines).then(|| width.saturating_sub(1).max(1))
+}
+
+/// Geometry of the selected window, for commands.
+impl Editor {
+    pub(crate) fn geom(&self) -> Geom<'_> {
+        Geom::new(self.buffer(), &self.config, self.window_rect(self.selected))
+    }
+
+    /// Runs `f` with the geometry and scroll state of window `id`.
+    pub(crate) fn with_geom<R>(
+        &mut self,
+        id: usize,
+        f: impl FnOnce(&Geom<'_>, &mut Window) -> R,
+    ) -> R {
+        let rect = self.window_rect(id);
+        let w = &mut self.windows[id];
+        let g = Geom::new(&self.buffers[w.buffer], &self.config, rect);
+        f(&g, w)
+    }
+
+    /// Text rows of the selected window.
+    pub fn text_height(&self) -> usize {
+        self.geom().height()
+    }
+
+    /// The (line, row) that displays the point.
+    pub(crate) fn point_row(&self) -> (usize, usize) {
+        self.geom().row_of_pos(self.buffer().point())
+    }
+
+    pub(crate) fn last_visible(&self) -> (usize, usize, bool) {
+        self.geom().last_visible(&self.windows[self.selected])
+    }
+
+    pub(crate) fn row_start(&self, line: usize, row: usize) -> usize {
+        self.geom().row_start(line, row)
+    }
+
+    /// Scrolls every window so that its point is visible.
+    pub(crate) fn ensure_point_visible(&mut self) {
+        for id in 0..self.windows.len() {
+            let point = if id == self.selected {
+                self.buffer().point()
+            } else {
+                let w = &mut self.windows[id];
+                w.point = w.point.min(self.buffers[w.buffer].len_chars());
+                w.point
+            };
+            self.with_geom(id, |g, w| g.ensure_visible(w, point));
+        }
+    }
+
+    pub(crate) fn recenter_at(&mut self, n: usize) {
+        let point = self.buffer().point();
+        self.with_geom(self.selected, |g, w| g.recenter_at(w, point, n));
+    }
+
+    pub(crate) fn scroll_window_down(&mut self, n: usize) {
+        self.with_geom(self.selected, |g, w| g.scroll_down(w, n));
+    }
+
+    pub(crate) fn scroll_window_up(&mut self, n: usize) {
+        self.with_geom(self.selected, |g, w| g.scroll_up(w, n));
     }
 }
 

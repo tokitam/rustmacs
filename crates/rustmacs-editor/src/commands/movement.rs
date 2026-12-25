@@ -167,7 +167,7 @@ fn screen_step(ctx: &CommandContext<'_>) -> usize {
     }
 }
 
-fn scroll_up_command(ctx: &mut CommandContext<'_>) -> CommandResult {
+pub(super) fn scroll_up_command(ctx: &mut CommandContext<'_>) -> CommandResult {
     let n = screen_step(ctx);
     let ed = &mut *ctx.editor;
     let (_, _, end_visible) = ed.last_visible();
@@ -181,7 +181,7 @@ fn scroll_up_command(ctx: &mut CommandContext<'_>) -> CommandResult {
         return Ok(());
     }
     ed.scroll_window_down(n);
-    let top = (ed.window.top_line, ed.window.top_row);
+    let top = (ed.window().top_line, ed.window().top_row);
     if ed.point_row() < top {
         let p = ed.row_start(top.0, top.1);
         ed.main_buf_mut().set_point(p);
@@ -189,10 +189,10 @@ fn scroll_up_command(ctx: &mut CommandContext<'_>) -> CommandResult {
     Ok(())
 }
 
-fn scroll_down_command(ctx: &mut CommandContext<'_>) -> CommandResult {
+pub(super) fn scroll_down_command(ctx: &mut CommandContext<'_>) -> CommandResult {
     let n = screen_step(ctx);
     let ed = &mut *ctx.editor;
-    if ed.window.top_line == 0 && ed.window.top_row == 0 {
+    if ed.window().top_line == 0 && ed.window().top_row == 0 {
         let b = ed.main_buf_mut();
         if b.point() == 0 {
             return Err("Beginning of buffer".into());

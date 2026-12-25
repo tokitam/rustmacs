@@ -1,5 +1,7 @@
 //! Default key bindings. See `docs/keybindings.md`.
 
+use std::collections::HashMap;
+
 use rustmacs_keymap::Keymap;
 
 const GLOBAL: &[(&str, &str)] = &[
@@ -64,10 +66,44 @@ const GLOBAL: &[(&str, &str)] = &[
     ("C-u", "universal-argument"),
     ("M--", "negative-argument"),
     ("C-x x t", "toggle-truncate-lines"),
+    ("C-x h", "mark-whole-buffer"),
+    ("C-x s", "save-some-buffers"),
+    // Buffers
+    ("C-x b", "switch-to-buffer"),
+    ("C-x k", "kill-buffer"),
+    ("C-x C-b", "list-buffers"),
+    ("C-x <left>", "previous-buffer"),
+    ("C-x <right>", "next-buffer"),
+    // Windows
+    ("C-x 2", "split-window-below"),
+    ("C-x 3", "split-window-right"),
+    ("C-x 0", "delete-window"),
+    ("C-x 1", "delete-other-windows"),
+    ("C-x o", "other-window"),
+    ("C-M-v", "scroll-other-window"),
     // Search
     ("C-s", "isearch-forward"),
     ("C-r", "isearch-backward"),
+    ("C-M-s", "isearch-forward-regexp"),
+    ("C-M-r", "isearch-backward-regexp"),
     ("M-%", "query-replace"),
+    ("C-M-%", "query-replace-regexp"),
+];
+
+/// `*Buffer List*` (`buffer-menu-mode`).
+const BUFFER_MENU: &[(&str, &str)] = &[
+    ("RET", "buffer-menu-select"),
+    ("f", "buffer-menu-select"),
+    ("o", "buffer-menu-other-window"),
+    ("d", "buffer-menu-delete"),
+    ("k", "buffer-menu-delete"),
+    ("u", "buffer-menu-unmark"),
+    ("x", "buffer-menu-execute"),
+    ("g", "buffer-menu-refresh"),
+    ("q", "quit-window"),
+    ("n", "next-line"),
+    ("p", "previous-line"),
+    ("SPC", "next-line"),
 ];
 
 const MINIBUFFER: &[(&str, &str)] = &[
@@ -103,6 +139,11 @@ pub(crate) fn minibuffer() -> Keymap {
     build(MINIBUFFER)
 }
 
+/// Major-mode keymaps, looked up before the global map.
+pub(crate) fn modes() -> HashMap<&'static str, Keymap> {
+    HashMap::from([("buffer-menu-mode", build(BUFFER_MENU))])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,7 +152,7 @@ mod tests {
     #[test]
     fn all_bindings_parse_and_name_existing_commands() {
         let registry = builtins();
-        for (keys, command) in GLOBAL.iter().chain(MINIBUFFER) {
+        for (keys, command) in GLOBAL.iter().chain(MINIBUFFER).chain(BUFFER_MENU) {
             assert!(rustmacs_keymap::parse_keys(keys).is_ok(), "{keys}");
             assert!(registry.get(command).is_some(), "{command}");
         }

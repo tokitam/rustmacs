@@ -5,6 +5,8 @@ use std::str::FromStr;
 
 use serde::Deserialize;
 
+use crate::modes::SyntaxKind;
+
 /// A terminal color: an ANSI palette index or 24-bit RGB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "ColorSpec")]
@@ -96,9 +98,40 @@ pub struct Theme {
     pub isearch: Face,
     pub lazy_highlight: Face,
     pub mode_line: Face,
+    /// Mode lines of windows other than the selected one.
+    pub mode_line_inactive: Face,
     pub minibuffer_prompt: Face,
-    /// The `\` and `$` markers for wrapped and truncated lines.
+    /// The `\` and `$` markers for wrapped and truncated lines, and the
+    /// divider between side-by-side windows.
     pub fringe: Face,
+    pub keyword: Face,
+    #[serde(rename = "type")]
+    pub type_: Face,
+    pub constant: Face,
+    pub string: Face,
+    pub comment: Face,
+    pub number: Face,
+}
+
+impl Theme {
+    /// The face for a syntax-highlighted span.
+    pub fn syntax(&self, kind: SyntaxKind) -> Face {
+        match kind {
+            SyntaxKind::Keyword => self.keyword,
+            SyntaxKind::Type => self.type_,
+            SyntaxKind::Constant => self.constant,
+            SyntaxKind::String => self.string,
+            SyntaxKind::Comment => self.comment,
+            SyntaxKind::Number => self.number,
+        }
+    }
+}
+
+fn fg(color: u8) -> Face {
+    Face {
+        fg: Some(Color::Ansi(color)),
+        ..Face::default()
+    }
 }
 
 impl Default for Theme {
@@ -126,15 +159,24 @@ impl Default for Theme {
                 bold: true,
                 ..Face::default()
             },
+            mode_line_inactive: Face {
+                fg: Some(Color::Ansi(252)),
+                bg: Some(Color::Ansi(239)),
+                ..Face::default()
+            },
             minibuffer_prompt: Face {
                 fg: Some(Color::Ansi(6)),
                 bold: true,
                 ..Face::default()
             },
-            fringe: Face {
-                fg: Some(Color::Ansi(8)),
-                ..Face::default()
-            },
+            fringe: fg(8),
+            // Rust orange again, a shade lighter than the mode line.
+            keyword: fg(208),
+            type_: fg(6),
+            constant: fg(5),
+            string: fg(2),
+            comment: fg(8),
+            number: fg(5),
         }
     }
 }
@@ -149,6 +191,8 @@ pub struct Config {
     pub truncate_lines: bool,
     /// Move the `.ooOOOOOoo.` wave along the mode line.
     pub mode_line_animation: bool,
+    /// Copy killed text to the system clipboard with OSC 52.
+    pub clipboard: bool,
     pub theme: Theme,
 }
 
@@ -159,6 +203,7 @@ impl Default for Config {
             indent_tabs_mode: false,
             truncate_lines: false,
             mode_line_animation: true,
+            clipboard: true,
             theme: Theme::default(),
         }
     }
@@ -207,6 +252,8 @@ mod tests {
             [theme.mode_line]
             bg = "bright_blue"
             bold = true
+            [theme.type]
+            fg = "yellow"
             "##,
         )
         .unwrap();
@@ -216,6 +263,7 @@ mod tests {
         assert_eq!(c.theme.region.fg, Some(Color::Ansi(15)));
         assert_eq!(c.theme.mode_line.bg, Some(Color::Ansi(12)));
         assert_eq!(c.theme.isearch, Theme::default().isearch);
+        assert_eq!(c.theme.syntax(SyntaxKind::Type).fg, Some(Color::Ansi(3)));
     }
 
     #[test]
